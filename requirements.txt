@@ -1,0 +1,33 @@
+# Data Analyst Agent — Initial Dependencies
+# Note: Do NOT install yet during Phase 1 unless explicitly instructed.
+# Versions are expressed as compatible lower bounds for Python 3.10+.
+
+# User Interface
+streamlit>=1.36.0
+
+# Data Analysis & Manipulation
+pandas>=2.2.0
+numpy>=1.26.0
+openpyxl>=3.1.0          # Excel (.xlsx) file support for Pandas
+
+# Data Visualization
+plotly>=5.22.0
+kaleido>=0.2.1           # Static image export for embedding Plotly charts in PDFs
+
+# LLM & Environment Configuration
+python-dotenv>=1.0.1     # Load environment variables from .env
+pydantic>=2.7.0          # Structured schemas for tool inputs/outputs and plans
+openai>=1.35.0           # OpenAI-compatible LLM client (swappable with other providers)
+
+# RAG (Retrieval-Augmented Generation)
+chromadb>=0.5.0          # Lightweight local vector database
+sentence-transformers>=3.0.0  # Local text embeddings (optional if using API embeddings)
+
+# PDF Report Generation
+reportlab>=4.2.0         # Programmatic PDF creation with text, tables, and images
+
+# Persistent Memory
+# Uses Python's built-in `sqlite3` module (no external dependency required).
+
+# Testing & Code Quality (Development)
+pytest>=8.2.0

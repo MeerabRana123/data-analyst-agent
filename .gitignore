@@ -1,0 +1,45 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+
+# Virtual Environments
+venv/
+.venv/
+env/
+.env/
+
+# Secrets & Environment Variables
+.env
+.env.local
+*.key
+*.pem
+
+# IDE / Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Runtime Storage (generated artifacts, local DBs, vector indexes)
+storage/memory/*.db
+storage/memory/*.sqlite*
+storage/vector_store/*
+!storage/vector_store/.gitkeep
+storage/reports/*.pdf
+storage/reports/*.png
+
+# Uploaded user datasets (keep sample folder tracked)
+data/uploads/*
+
+# OS files
+.DS_Store
+Thumbs.db

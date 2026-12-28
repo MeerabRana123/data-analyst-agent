@@ -1,0 +1,14 @@
+# `src/agent` — Agent Orchestrator Module
+
+## Planned Responsibilities
+- Manage communication with the configured LLM provider (reading settings from environment variables).
+- Maintain system prompts and structured output schemas for planning and synthesis.
+- Implement the **multi-step agentic workflow**:
+  1. Load context from persistent memory.
+  2. Break the user's question into executable steps.
+  3. Select and invoke tools from `src/tools/`.
+  4. Observe tool outputs, handle errors, and decide whether additional steps are needed.
+  5. Synthesize final insights, citations, and actionable recommendations.
+- Enforce safeguards such as maximum reasoning steps and graceful fallback messages.
+
+*Status: Not yet implemented (Phase 1 placeholder).*
