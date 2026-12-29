@@ -12,6 +12,13 @@ from __future__ import annotations
 
 import streamlit as st
 
+from src.llm.chat import (
+    KEY_SESSION_ID,
+    init_chat_state,
+    load_session_into_state,
+    start_new_conversation,
+)
+from src.memory import MemoryError, MemoryStore
 from src.ui.pages import (
     render_ai_assistant_page,
     render_dashboard_page,
@@ -45,6 +52,16 @@ def _init_session_state() -> None:
             st.session_state[key] = None
 
 
+    if "memory_store" not in st.session_state:
+        try:
+            st.session_state["memory_store"] = MemoryStore()
+        except MemoryError:
+            st.session_state["memory_store"] = None
+    if "active_page" not in st.session_state:
+        st.session_state["active_page"] = "Dashboard"
+    init_chat_state(st.session_state)
+
+
 def _handle_file_upload(uploaded_file) -> str | None:
     """
     Validate and load an uploaded CSV/Excel file into session state.
@@ -73,6 +90,17 @@ def _handle_file_upload(uploaded_file) -> str | None:
     st.session_state["dataset_name"] = uploaded_file.name
     st.session_state["dataset_profile"] = profile
     st.session_state["dataset_signature"] = signature
+
+    memory_store = st.session_state.get("memory_store")
+    if memory_store is not None:
+        try:
+            memory_store.save_dataset_profile(
+                dataset_signature=signature,
+                dataset_name=uploaded_file.name,
+                profile=profile,
+            )
+        except MemoryError:
+            pass
     return None
 
 
@@ -99,11 +127,17 @@ def main() -> None:
             unsafe_allow_html=True,
         )
 
+        current_index = (
+            NAV_ITEMS.index(st.session_state["active_page"])
+            if st.session_state["active_page"] in NAV_ITEMS
+            else 0
+        )
         selected_page = st.radio(
             "Navigation",
             options=NAV_ITEMS,
-            index=0,
+            index=current_index,
         )
+        st.session_state["active_page"] = selected_page
 
         st.divider()
         st.markdown("### Upload Dataset")
@@ -118,6 +152,54 @@ def main() -> None:
             st.error(upload_error)
         elif st.session_state["dataset_name"] is not None:
             st.success(f"Loaded: **{st.session_state['dataset_name']}**")
+
+        memory_store = st.session_state.get("memory_store")
+        if memory_store is not None:
+            st.divider()
+            st.markdown("### Recent Sessions")
+            if st.button("New Conversation", width="stretch"):
+                start_new_conversation(
+                    st.session_state,
+                    active_dataset_signature=st.session_state["dataset_signature"],
+                )
+                st.session_state["active_page"] = "AI Assistant"
+                st.rerun()
+
+            try:
+                saved_sessions = memory_store.list_sessions(limit=15)
+            except MemoryError:
+                saved_sessions = []
+
+            if saved_sessions:
+                session_labels = {
+                    s["session_id"]: f"{s['title']} ({s['session_id'][:6]})"
+                    for s in saved_sessions
+                }
+                session_ids = [s["session_id"] for s in saved_sessions]
+                active_sid = st.session_state.get(KEY_SESSION_ID)
+                default_idx = session_ids.index(active_sid) if active_sid in session_ids else 0
+
+                chosen_sid = st.selectbox(
+                    "Load saved conversation",
+                    options=session_ids,
+                    index=default_idx,
+                    format_func=lambda sid: session_labels[sid],
+                    key="sidebar_session_select",
+                )
+                if st.button("Load Session", width="stretch"):
+                    try:
+                        load_session_into_state(
+                            state=st.session_state,
+                            memory_store=memory_store,
+                            session_id=chosen_sid,
+                            active_dataset_signature=st.session_state["dataset_signature"],
+                        )
+                        st.session_state["active_page"] = "AI Assistant"
+                        st.rerun()
+                    except (ValueError, MemoryError) as exc:
+                        st.error(f"Could not load session: {exc}")
+            else:
+                st.caption("No saved conversations yet.")
 
         st.divider()
         st.caption("Built with Python, Streamlit & Pandas")
@@ -135,6 +217,8 @@ def main() -> None:
             df,
             dataset_name,
             st.session_state["dataset_signature"],
+            memory_store=st.session_state.get("memory_store"),
+            dataset_profile=profile,
         )
     elif selected_page == "Reports":
         render_reports_page(df, dataset_name)

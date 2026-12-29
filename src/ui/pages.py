@@ -35,6 +35,9 @@ from src.analysis.visualization import (
     is_plotly_available,
 )
 from src.llm.chat import (
+    KEY_HISTORY,
+    KEY_SESSION_DATASET_NAME,
+    KEY_SESSION_READ_ONLY,
     clear_chat_history,
     get_recent_history,
     init_chat_state,
@@ -392,18 +395,48 @@ def render_ai_assistant_page(
     df: pd.DataFrame | None,
     dataset_name: str | None,
     dataset_signature: Any = None,
+    memory_store: Any | None = None,
+    dataset_profile: dict[str, Any] | None = None,
 ) -> None:
-    """Render the Gemini-powered AI Assistant chat interface (Phase 4)."""
+    """Render the Gemini-powered AI Assistant chat interface."""
     st.title("AI Assistant")
     st.caption(
-        "Conversational Q&A powered by Google Gemini using bounded summaries from "
-        "the Phase 3 Data Analysis Engine. Session-only memory (no database persistence yet)."
+        "Conversational Q&A powered by Google Gemini using bounded summaries and "
+        "approved Phase 3 analysis tools, with local SQLite persistence."
     )
 
     init_chat_state(st.session_state)
     dataset_reset = sync_dataset_context(st.session_state, dataset_signature)
     if dataset_reset:
         st.info("Dataset changed — previous conversation history was cleared to avoid stale context.")
+
+    is_read_only = bool(st.session_state.get(KEY_SESSION_READ_ONLY))
+    session_ds_name = st.session_state.get(KEY_SESSION_DATASET_NAME)
+
+    # Read-only past conversation view: display saved messages without calling Gemini
+    if is_read_only:
+        st.info(
+            f"Viewing **read-only** saved session for dataset **`{session_ds_name}`**. "
+            f"Upload **`{session_ds_name}`** to continue this conversation, or click "
+            "**New Conversation** in the sidebar."
+        )
+        saved_history = list(st.session_state.get(KEY_HISTORY, []))
+        if not saved_history:
+            st.caption("This saved session has no messages.")
+        for message in saved_history:
+            with st.chat_message(message["role"]):
+                st.markdown(message["content"])
+                tool_calls = message.get("tool_calls") or []
+                if tool_calls:
+                    with st.expander(f"Analysis tools used ({len(tool_calls)})"):
+                        for tc in tool_calls:
+                            status = tc.get("status", "ok")
+                            args_text = f"({tc.get('args', {})})" if tc.get("args") else "()"
+                            if status == "ok":
+                                st.write(f"- `{tc['name']}{args_text}` — ok")
+                            else:
+                                st.write(f"- `{tc['name']}{args_text}` — error: {tc.get('error')}")
+        return
 
     config = get_llm_config()
     if not config.is_configured:
@@ -432,7 +465,7 @@ def render_ai_assistant_page(
         )
     with btn_col:
         if st.button("Clear Conversation", width="stretch"):
-            clear_chat_history(st.session_state)
+            clear_chat_history(st.session_state, memory_store=memory_store)
             st.rerun()
 
     st.caption(
@@ -486,6 +519,8 @@ def render_ai_assistant_page(
                         dataset_signature=dataset_signature,
                         client=client,
                         tool_registry=tool_registry,
+                        memory_store=memory_store,
+                        dataset_profile=dataset_profile,
                     )
                     st.markdown(reply)
                     latest_history = get_recent_history(st.session_state, limit=1)
