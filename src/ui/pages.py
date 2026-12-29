@@ -34,6 +34,19 @@ from src.analysis.visualization import (
     create_scatter_plot,
     is_plotly_available,
 )
+from src.llm.chat import (
+    clear_chat_history,
+    get_recent_history,
+    init_chat_state,
+    send_user_message,
+    sync_dataset_context,
+)
+from src.llm.client import (
+    GeminiClient,
+    LLMConfigurationError,
+    LLMError,
+    get_llm_config,
+)
 from src.ui.styles import render_hero_banner
 
 
@@ -377,31 +390,102 @@ def render_data_analysis_page(
 def render_ai_assistant_page(
     df: pd.DataFrame | None,
     dataset_name: str | None,
+    dataset_signature: Any = None,
 ) -> None:
-    """Render an honest placeholder page for the upcoming Agentic AI module."""
+    """Render the Gemini-powered AI Assistant chat interface (Phase 4)."""
     st.title("AI Assistant")
-    st.info(
-        "The **AI Assistant** is planned for upcoming phases. In Phase 3, no LLM, RAG, "
-        "persistent memory, or agentic workflow logic is enabled yet."
+    st.caption(
+        "Conversational Q&A powered by Google Gemini using bounded summaries from "
+        "the Phase 3 Data Analysis Engine. Session-only memory (no database persistence yet)."
     )
 
-    with st.container(border=True):
-        st.markdown("### Planned Capabilities")
+    init_chat_state(st.session_state)
+    dataset_reset = sync_dataset_context(st.session_state, dataset_signature)
+    if dataset_reset:
+        st.info("Dataset changed — previous conversation history was cleared to avoid stale context.")
+
+    config = get_llm_config()
+    if not config.is_configured:
+        st.warning(
+            "**Gemini API key not configured.**\n\n"
+            "To enable the AI Assistant:\n"
+            "1. Copy `.env.example` to `.env` in the project root.\n"
+            "2. Set `GEMINI_API_KEY` to your own Google Gemini API key (never commit `.env`).\n"
+            "3. Optionally set `GEMINI_MODEL` (currently defaulting to "
+            f"`{config.model}`).\n"
+            "4. Restart the Streamlit app."
+        )
+        return
+
+    if df is None or not dataset_name:
+        st.info(
+            "Please upload a CSV or Excel dataset in the sidebar before chatting "
+            "with the AI Assistant."
+        )
+        return
+
+    header_col, btn_col = st.columns([3.2, 1])
+    with header_col:
+        st.success(
+            f"Active dataset: **{dataset_name}** · Model: `{config.model}`"
+        )
+    with btn_col:
+        if st.button("Clear Conversation", width="stretch"):
+            clear_chat_history(st.session_state)
+            st.rerun()
+
+    st.caption(
+        "Note: The assistant receives a bounded statistical summary of your dataset "
+        "(not the full raw table). For arbitrary exact calculations not shown on the "
+        "Data Analysis page, it will honestly note the limitation."
+    )
+
+    history = get_recent_history(st.session_state)
+    if not history:
         st.markdown(
-            """
-            - **Natural-language Q&A** powered by a configurable LLM provider.
-            - **Multi-step agentic workflow** that plans tasks and calls verified Python tools.
-            - **RAG knowledge retrieval** using curated analytics documentation in ChromaDB.
-            - **Persistent memory** storing past questions and insights in SQLite.
-            """
+            "> Ask a question about your dataset — for example: "
+            "*\"What are the main data quality issues?\"*, "
+            "*\"Summarize the numerical columns in simple language.\"*, or "
+            "*\"Are there any strong correlations, and what do they mean?\"*"
         )
 
-    if df is not None:
-        st.caption(
-            f"Ready for future integration: active dataset `{dataset_name}` is currently loaded."
-        )
-    else:
-        st.caption("Upload a dataset in the sidebar to inspect it on the Dashboard or Data Analysis pages.")
+    for message in history:
+        with st.chat_message(message["role"]):
+            st.markdown(message["content"])
+
+    prompt = st.chat_input("Ask a question about your uploaded dataset...")
+    if prompt is not None:
+        if not prompt.strip():
+            st.warning("Please enter a non-empty question.")
+            return
+
+        with st.chat_message("user"):
+            st.markdown(prompt.strip())
+
+        with st.chat_message("assistant"):
+            with st.spinner("Generating response with Gemini..."):
+                try:
+                    client = GeminiClient(config=config)
+                    reply = send_user_message(
+                        state=st.session_state,
+                        user_text=prompt,
+                        df=df,
+                        dataset_name=dataset_name,
+                        dataset_signature=dataset_signature,
+                        client=client,
+                    )
+                    st.markdown(reply)
+                except LLMConfigurationError as exc:
+                    st.error(str(exc))
+                except LLMError as exc:
+                    st.error(str(exc))
+                except ValueError as exc:
+                    st.warning(str(exc))
+                except Exception:
+                    st.error(
+                        "An unexpected error occurred while generating the response. "
+                        "Please check your configuration and try again."
+                    )
 
 
 def render_reports_page(

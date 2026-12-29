@@ -131,7 +131,11 @@ def main() -> None:
     elif selected_page == "Data Analysis":
         render_data_analysis_page(df, dataset_name, profile)
     elif selected_page == "AI Assistant":
-        render_ai_assistant_page(df, dataset_name)
+        render_ai_assistant_page(
+            df,
+            dataset_name,
+            st.session_state["dataset_signature"],
+        )
     elif selected_page == "Reports":
         render_reports_page(df, dataset_name)
 
