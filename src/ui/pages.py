@@ -47,6 +47,7 @@ from src.llm.client import (
     LLMError,
     get_llm_config,
 )
+from src.tools import get_default_tool_registry
 from src.ui.styles import render_hero_banner
 
 
@@ -435,23 +436,33 @@ def render_ai_assistant_page(
             st.rerun()
 
     st.caption(
-        "Note: The assistant receives a bounded statistical summary of your dataset "
-        "(not the full raw table). For arbitrary exact calculations not shown on the "
-        "Data Analysis page, it will honestly note the limitation."
+        "Tool-enabled mode: Gemini can invoke approved read-only analysis tools "
+        "(descriptive stats, numerical/categorical analysis, correlations, missing values, "
+        "duplicates, and IQR outliers) on your active dataset."
     )
 
     history = get_recent_history(st.session_state)
     if not history:
         st.markdown(
             "> Ask a question about your dataset — for example: "
-            "*\"What are the main data quality issues?\"*, "
-            "*\"Summarize the numerical columns in simple language.\"*, or "
-            "*\"Are there any strong correlations, and what do they mean?\"*"
+            "*\"Which columns have missing values?\"*, "
+            "*\"Check for outliers in my numerical columns.\"*, or "
+            "*\"Analyze the correlations and explain what they mean.\"*"
         )
 
     for message in history:
         with st.chat_message(message["role"]):
             st.markdown(message["content"])
+            tool_calls = message.get("tool_calls") or []
+            if tool_calls:
+                with st.expander(f"Analysis tools used ({len(tool_calls)})"):
+                    for tc in tool_calls:
+                        status = tc.get("status", "ok")
+                        args_text = f"({tc.get('args', {})})" if tc.get("args") else "()"
+                        if status == "ok":
+                            st.write(f"- `{tc['name']}{args_text}` — ok")
+                        else:
+                            st.write(f"- `{tc['name']}{args_text}` — error: {tc.get('error')}")
 
     prompt = st.chat_input("Ask a question about your uploaded dataset...")
     if prompt is not None:
@@ -463,9 +474,10 @@ def render_ai_assistant_page(
             st.markdown(prompt.strip())
 
         with st.chat_message("assistant"):
-            with st.spinner("Generating response with Gemini..."):
+            with st.spinner("Analyzing with Gemini and approved tools..."):
                 try:
                     client = GeminiClient(config=config)
+                    tool_registry = get_default_tool_registry()
                     reply = send_user_message(
                         state=st.session_state,
                         user_text=prompt,
@@ -473,8 +485,28 @@ def render_ai_assistant_page(
                         dataset_name=dataset_name,
                         dataset_signature=dataset_signature,
                         client=client,
+                        tool_registry=tool_registry,
                     )
                     st.markdown(reply)
+                    latest_history = get_recent_history(st.session_state, limit=1)
+                    latest_tools = (
+                        latest_history[0].get("tool_calls") or []
+                        if latest_history
+                        else []
+                    )
+                    if latest_tools:
+                        with st.expander(f"Analysis tools used ({len(latest_tools)})"):
+                            for tc in latest_tools:
+                                status = tc.get("status", "ok")
+                                args_text = (
+                                    f"({tc.get('args', {})})" if tc.get("args") else "()"
+                                )
+                                if status == "ok":
+                                    st.write(f"- `{tc['name']}{args_text}` — ok")
+                                else:
+                                    st.write(
+                                        f"- `{tc['name']}{args_text}` — error: {tc.get('error')}"
+                                    )
                 except LLMConfigurationError as exc:
                     st.error(str(exc))
                 except LLMError as exc:

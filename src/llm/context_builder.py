@@ -19,7 +19,7 @@ from src.analysis.quality import assess_data_quality
 DEFAULT_MAX_CHARS = 8000
 DEFAULT_MAX_NUMERIC_COLS = 12
 DEFAULT_MAX_CATEGORICAL_COLS = 10
-DEFAULT_TOP_CATEGORIES = 5
+DEFAULT_TOP_CATEGORIES = 10
 
 
 def build_dataset_context(

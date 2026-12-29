@@ -117,7 +117,9 @@ def analyze_categorical_column(
             "percentage": float(least_rows.iloc[0]["Percentage (%)"]),
         }
 
-    is_high_cardinality = unique_count > top_n
+    # Only collapse trailing categories into 'Other' when at least 2 remain;
+    # grouping a single category saves no rows and needlessly hides its name.
+    is_high_cardinality = unique_count > top_n + 1
     if is_high_cardinality:
         top_part = distribution.head(top_n).copy()
         remaining = distribution.iloc[top_n:]

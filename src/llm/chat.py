@@ -69,8 +69,9 @@ def append_message(
     role: str,
     content: str,
     max_messages: int = MAX_HISTORY_MESSAGES,
+    tool_calls: list[dict[str, Any]] | None = None,
 ) -> None:
-    """Append a validated message and keep history bounded."""
+    """Append a validated message (with optional tool trace) and keep history bounded."""
     init_chat_state(state)
     text = (content or "").strip()
     if not text:
@@ -78,8 +79,12 @@ def append_message(
     if role not in {"user", "assistant"}:
         raise ValueError(f"Unsupported chat role: '{role}'.")
 
-    history: list[dict[str, str]] = list(state[KEY_HISTORY])
-    history.append({"role": role, "content": text})
+    message: dict[str, Any] = {"role": role, "content": text}
+    if role == "assistant" and tool_calls:
+        message["tool_calls"] = list(tool_calls)
+
+    history: list[dict[str, Any]] = list(state[KEY_HISTORY])
+    history.append(message)
     if len(history) > max_messages:
         history = history[-max_messages:]
     state[KEY_HISTORY] = history
@@ -119,9 +124,14 @@ def send_user_message(
     dataset_signature: Any,
     client: GeminiClient,
     max_messages: int = MAX_HISTORY_MESSAGES,
+    tool_registry: Any | None = None,
+    max_tool_calls: int = 5,
 ) -> str:
     """
     Validate input, build bounded dataset context, call Gemini, and record turns.
+
+    When `tool_registry` is provided, Gemini may call approved read-only
+    analysis tools against `df` (bounded by `max_tool_calls`).
 
     Only records the user and assistant messages if the model call succeeds,
     preventing broken turns from polluting conversation history.
@@ -141,15 +151,36 @@ def send_user_message(
     system_prompt = build_system_prompt(context)
 
     prior_history = get_recent_history(state, limit=max(0, max_messages - 1))
-    request_messages = prior_history + [{"role": "user", "content": cleaned}]
+    request_messages = [
+        {"role": m["role"], "content": m["content"]} for m in prior_history
+    ] + [{"role": "user", "content": cleaned}]
 
-    reply = client.generate_reply(
-        system_prompt=system_prompt,
-        messages=request_messages,
-    )
+    tool_calls_trace: list[dict[str, Any]] = []
+    if tool_registry is not None:
+        run_result = client.generate_with_tools(
+            system_prompt=system_prompt,
+            messages=request_messages,
+            tool_registry=tool_registry,
+            df=df,
+            max_tool_calls=max_tool_calls,
+        )
+        reply = run_result.text
+        tool_calls_trace = run_result.tool_calls
+    else:
+        reply = client.generate_reply(
+            system_prompt=system_prompt,
+            messages=request_messages,
+        )
+
     if not isinstance(reply, str) or not reply.strip():
         raise LLMAPIError("The model returned an empty response. Please try again.")
 
     append_message(state, "user", cleaned, max_messages=max_messages)
-    append_message(state, "assistant", reply.strip(), max_messages=max_messages)
+    append_message(
+        state,
+        "assistant",
+        reply.strip(),
+        max_messages=max_messages,
+        tool_calls=tool_calls_trace or None,
+    )
     return reply.strip()
