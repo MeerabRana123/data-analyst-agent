@@ -3,9 +3,9 @@ Page rendering functions for the Data Analyst Agent Streamlit interface.
 
 Each sidebar navigation item maps to one focused, beginner-friendly function:
 - Dashboard
-- Data Analysis
-- AI Assistant (placeholder — Phase 2)
-- Reports (placeholder — Phase 2)
+- Data Analysis (Phase 3 Data Analysis Engine)
+- AI Assistant (placeholder — not yet implemented)
+- Reports (placeholder — not yet implemented)
 """
 
 from __future__ import annotations
@@ -16,8 +16,38 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
+from src.analysis.categorical import (
+    analyze_categorical_column,
+    build_categorical_summary_table,
+    get_categorical_columns,
+)
+from src.analysis.correlation import compute_correlation_matrix
+from src.analysis.descriptive import compute_descriptive_statistics
+from src.analysis.numerical import analyze_all_numerical, get_numerical_columns
+from src.analysis.quality import assess_data_quality
+from src.analysis.visualization import (
+    create_bar_chart,
+    create_box_plot,
+    create_correlation_heatmap,
+    create_histogram,
+    create_pie_chart,
+    create_scatter_plot,
+    is_plotly_available,
+)
 from src.ui.styles import render_hero_banner
-from src.utils.data_inspector import get_categorical_summary, get_numeric_summary
+
+
+def _df_to_csv_bytes(df: pd.DataFrame, include_index: bool = False) -> bytes:
+    """Encode a DataFrame as UTF-8 CSV bytes for Streamlit downloads."""
+    return df.to_csv(index=include_index).encode("utf-8")
+
+
+def _show_plotly_missing_notice() -> None:
+    """Display a helpful notice when Plotly is not installed."""
+    st.warning(
+        "Interactive charts require **Plotly**, which is not installed in the current "
+        "environment. Install it with `pip install plotly` to enable visualizations."
+    )
 
 
 def render_dashboard_page(
@@ -47,10 +77,10 @@ def render_dashboard_page(
                 )
         with col3:
             with st.container(border=True):
-                st.markdown("#### 3. Explore Deeper")
+                st.markdown("#### 3. Analyze & Visualize")
                 st.write(
-                    "Switch to **Data Analysis** for summary statistics. AI Assistant "
-                    "and PDF Reports will be added in future phases."
+                    "Open **Data Analysis** for descriptive statistics, correlations, "
+                    "outlier detection, interactive charts, and CSV downloads."
                 )
 
         st.info(
@@ -109,68 +139,239 @@ def render_data_analysis_page(
     dataset_name: str | None,
     profile: dict[str, Any] | None,
 ) -> None:
-    """Render deterministic Pandas inspection and summary statistics."""
+    """Render the Phase 3 Data Analysis Engine inside organized Streamlit tabs."""
     st.title("Data Analysis")
-    st.caption("Powered by Pandas — showing real dataset statistics with no fabricated results.")
-
-    if df is None or profile is None:
-        st.warning("Please upload a CSV or Excel dataset in the sidebar to run basic analysis.")
-        return
-
-    st.success(f"Active dataset: **{dataset_name}** ({profile['num_rows']:,} rows × {profile['num_cols']:,} columns)")
-
-    tab_schema, tab_missing, tab_stats, tab_sample = st.tabs(
-        ["Schema & Columns", "Missing Values", "Summary Statistics", "Full Preview"]
+    st.caption(
+        "Deterministic analysis powered by Pandas, NumPy, and Plotly — "
+        "no LLM calls and no modified source data."
     )
 
-    with tab_schema:
-        st.markdown("#### Column Data Types & Non-Null Counts")
-        st.dataframe(
-            profile["missing_summary"][["Column", "Data Type", "Non-Null Count"]],
-            width="stretch",
-            hide_index=True,
+    if df is None or profile is None:
+        st.warning(
+            "Please upload a CSV or Excel dataset in the sidebar to run data analysis."
         )
+        return
 
-    with tab_missing:
-        st.markdown("#### Missing Values Breakdown")
-        missing_only = profile["missing_summary"][
-            profile["missing_summary"]["Missing Count"] > 0
+    st.success(
+        f"Active dataset: **{dataset_name}** "
+        f"({profile['num_rows']:,} rows × {profile['num_cols']:,} columns)"
+    )
+
+    plotly_ready = is_plotly_available()
+    num_cols = get_numerical_columns(df)
+    cat_cols = get_categorical_columns(df)
+
+    tab_num, tab_cat, tab_corr, tab_quality = st.tabs(
+        [
+            "Descriptive & Numerical",
+            "Categorical Analysis",
+            "Correlations & Scatter",
+            "Data Quality",
         ]
-        if missing_only.empty:
-            st.success("Great news — this dataset has no missing values.")
+    )
+
+    # ── Tab 1: Descriptive Statistics & Numerical Analysis ────────────────
+    with tab_num:
+        if not num_cols:
+            st.info("This dataset contains no numerical columns to analyze.")
         else:
-            st.dataframe(missing_only, width="stretch", hide_index=True)
+            desc_df = compute_descriptive_statistics(df)
+            st.markdown("### Descriptive Statistics")
+            st.dataframe(desc_df, width="stretch", hide_index=True)
+            st.download_button(
+                label="Download Descriptive Statistics (CSV)",
+                data=_df_to_csv_bytes(desc_df),
+                file_name="descriptive_statistics.csv",
+                mime="text/csv",
+                key="dl_descriptive",
+            )
 
-        st.markdown("#### All Columns Missing Status")
-        st.dataframe(profile["missing_summary"], width="stretch", hide_index=True)
+            st.markdown("### Numerical Column Insights")
+            for info in analyze_all_numerical(df):
+                with st.expander(
+                    f"{info['column']} ({info['dtype']}) — "
+                    f"{info['outliers']['outlier_count']} potential outlier(s), "
+                    f"{info['missing_pct']}% missing"
+                ):
+                    st.write(info["interpretation"])
+                    c1, c2, c3, c4 = st.columns(4)
+                    c1.metric("Mean", str(info["stats"]["mean"]) if info["stats"]["mean"] is not None else "N/A")
+                    c2.metric("Median", str(info["stats"]["median"]) if info["stats"]["median"] is not None else "N/A")
+                    c3.metric("Missing (%)", f"{info['missing_pct']}%")
+                    c4.metric("Outliers (IQR)", str(info["outliers"]["outlier_count"]))
 
-    with tab_stats:
-        numeric_summary = get_numeric_summary(df)
-        categorical_summary = get_categorical_summary(df)
+            st.markdown("### Numerical Visualizations")
+            if not plotly_ready:
+                _show_plotly_missing_notice()
+            else:
+                selected_num = st.selectbox(
+                    "Select a numerical column to visualize",
+                    options=num_cols,
+                    key="viz_num_col",
+                )
+                col_hist, col_box = st.columns(2)
+                with col_hist:
+                    hist_fig = create_histogram(df, selected_num)
+                    if hist_fig is not None:
+                        st.plotly_chart(hist_fig, width="stretch")
+                    else:
+                        st.info(f"Not enough valid numeric values to plot a histogram for '{selected_num}'.")
+                with col_box:
+                    box_fig = create_box_plot(df, selected_num)
+                    if box_fig is not None:
+                        st.plotly_chart(box_fig, width="stretch")
+                    else:
+                        st.info(f"Not enough valid numeric values to plot a box plot for '{selected_num}'.")
 
-        st.markdown("#### Numeric Columns (`describe()`)")
-        if numeric_summary is not None:
-            st.dataframe(numeric_summary, width="stretch")
+    # ── Tab 2: Categorical Data Analysis ──────────────────────────────────
+    with tab_cat:
+        if not cat_cols:
+            st.info("This dataset contains no categorical (non-numeric) columns.")
         else:
-            st.info("No numeric columns were detected in this dataset.")
+            selected_cat = st.selectbox(
+                "Select a categorical column",
+                options=cat_cols,
+                key="analysis_cat_col",
+            )
+            cat_info = analyze_categorical_column(df, selected_cat, top_n=10)
 
-        st.markdown("#### Non-Numeric Columns (`describe()`)")
-        if categorical_summary is not None:
-            st.dataframe(categorical_summary, width="stretch")
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Unique Values", f"{cat_info['unique_count']:,}")
+            m2.metric("Missing (%)", f"{cat_info['missing_pct']}%")
+            m3.metric(
+                "Most Frequent",
+                cat_info["most_frequent"]["category"]
+                if cat_info["most_frequent"]
+                else "N/A",
+            )
+            m4.metric(
+                "Least Frequent",
+                cat_info["least_frequent"]["category"]
+                if cat_info["least_frequent"]
+                else "N/A",
+            )
+
+            if cat_info["is_high_cardinality"]:
+                st.caption(
+                    f"Showing top 10 categories plus an aggregated 'Other' row "
+                    f"because '{selected_cat}' has {cat_info['unique_count']} unique values."
+                )
+
+            st.markdown("#### Frequency Distribution")
+            if cat_info["display_distribution"].empty:
+                st.info(f"Column '{selected_cat}' contains only missing values.")
+            else:
+                st.dataframe(
+                    cat_info["display_distribution"],
+                    width="stretch",
+                    hide_index=True,
+                )
+
+            st.markdown("#### Categorical Visualizations")
+            if not plotly_ready:
+                _show_plotly_missing_notice()
+            else:
+                bar_fig = create_bar_chart(df, selected_cat, top_n=10)
+                pie_fig = create_pie_chart(df, selected_cat, max_categories=8)
+
+                if bar_fig is not None and pie_fig is not None:
+                    left_v, right_v = st.columns(2)
+                    with left_v:
+                        st.plotly_chart(bar_fig, width="stretch")
+                    with right_v:
+                        st.plotly_chart(pie_fig, width="stretch")
+                elif bar_fig is not None:
+                    st.plotly_chart(bar_fig, width="stretch")
+                    st.caption(
+                        "Pie chart skipped because this column has more than 8 unique categories."
+                    )
+                else:
+                    st.info("No non-null categories available to visualize.")
+
+            cat_summary_df = build_categorical_summary_table(df)
+            st.download_button(
+                label="Download Categorical Summary (CSV)",
+                data=_df_to_csv_bytes(cat_summary_df),
+                file_name="categorical_summary.csv",
+                mime="text/csv",
+                key="dl_categorical",
+            )
+
+    # ── Tab 3: Correlation Analysis & Scatter Plot ────────────────────────
+    with tab_corr:
+        corr_result = compute_correlation_matrix(df)
+        matrix = corr_result["matrix"]
+
+        if corr_result["warning"]:
+            st.warning(corr_result["warning"])
+
+        if matrix.empty:
+            st.info(
+                "Correlation analysis and scatter plots require at least two numerical columns."
+            )
         else:
-            st.info("No non-numeric columns were detected in this dataset.")
+            st.markdown("### Pearson Correlation Matrix")
+            st.dataframe(matrix, width="stretch")
+            st.download_button(
+                label="Download Correlation Matrix (CSV)",
+                data=_df_to_csv_bytes(matrix, include_index=True),
+                file_name="correlation_matrix.csv",
+                mime="text/csv",
+                key="dl_correlation",
+            )
 
-    with tab_sample:
-        st.markdown("#### Dataset Rows")
-        max_rows = max(1, profile["num_rows"])
-        rows_to_show = st.number_input(
-            "Rows to display",
-            min_value=1,
-            max_value=min(500, max_rows),
-            value=min(25, max_rows),
-            step=10,
+            st.markdown("### Key Correlation Observations")
+            for explanation in corr_result["explanations"]:
+                st.write(f"- {explanation}")
+
+            st.markdown("### Correlation Heatmap")
+            if not plotly_ready:
+                _show_plotly_missing_notice()
+            else:
+                heatmap_fig = create_correlation_heatmap(matrix)
+                if heatmap_fig is not None:
+                    st.plotly_chart(heatmap_fig, width="stretch")
+
+            st.markdown("### Scatter Plot (Two Numerical Columns)")
+            if not plotly_ready:
+                _show_plotly_missing_notice()
+            else:
+                sc1, sc2 = st.columns(2)
+                with sc1:
+                    x_col = st.selectbox("X-axis column", options=num_cols, index=0, key="scatter_x")
+                with sc2:
+                    y_default = 1 if len(num_cols) > 1 else 0
+                    y_col = st.selectbox("Y-axis column", options=num_cols, index=y_default, key="scatter_y")
+
+                scatter_fig = create_scatter_plot(df, x_col, y_col)
+                if scatter_fig is not None:
+                    st.plotly_chart(scatter_fig, width="stretch")
+                else:
+                    st.info("No overlapping valid numerical values available for this scatter plot.")
+
+    # ── Tab 4: Data Quality Assessment ────────────────────────────────────
+    with tab_quality:
+        quality = assess_data_quality(df)
+
+        q1, q2, q3, q4 = st.columns(4)
+        q1.metric("Completeness", f"{quality['completeness_pct']:.2f}%")
+        q2.metric("Missing Cells", f"{quality['total_missing']:,} ({quality['missing_pct']}%)")
+        q3.metric("Duplicate Rows", f"{quality['duplicate_rows']:,} ({quality['duplicate_pct']}%)")
+        q4.metric("Potential Outliers (IQR)", f"{quality['total_outliers']:,}")
+
+        st.markdown("### Column-Level Quality Report")
+        st.dataframe(quality["quality_report"], width="stretch", hide_index=True)
+        st.download_button(
+            label="Download Data Quality Report (CSV)",
+            data=_df_to_csv_bytes(quality["quality_report"]),
+            file_name="data_quality_report.csv",
+            mime="text/csv",
+            key="dl_quality",
         )
-        st.dataframe(df.head(int(rows_to_show)), width="stretch")
+
+        st.markdown("### Data Type Summary")
+        st.dataframe(quality["dtype_summary"], width="stretch", hide_index=True)
+        st.caption("Original uploaded data is never modified or deleted automatically.")
 
 
 def render_ai_assistant_page(
@@ -180,7 +381,7 @@ def render_ai_assistant_page(
     """Render an honest placeholder page for the upcoming Agentic AI module."""
     st.title("AI Assistant")
     st.info(
-        "The **AI Assistant** is planned for upcoming phases. In Phase 2, no LLM, RAG, "
+        "The **AI Assistant** is planned for upcoming phases. In Phase 3, no LLM, RAG, "
         "persistent memory, or agentic workflow logic is enabled yet."
     )
 
@@ -211,7 +412,7 @@ def render_reports_page(
     st.title("Reports")
     st.info(
         "Automated **PDF Report Generation** is planned for a later phase. "
-        "No reports are generated in Phase 2."
+        "CSV downloads for analysis tables are already available on the **Data Analysis** page."
     )
 
     with st.container(border=True):
