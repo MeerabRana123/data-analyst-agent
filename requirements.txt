@@ -21,7 +21,7 @@ google-genai>=1.0.0      # Official Google Gen AI Python SDK (Gemini)
 
 # RAG (Retrieval-Augmented Generation)
 chromadb>=0.5.0          # Lightweight local vector database
-sentence-transformers>=3.0.0  # Local text embeddings (optional if using API embeddings)
+# Uses Gemini API embeddings via `google-genai` (no local sentence-transformers needed).
 
 # PDF Report Generation
 reportlab>=4.2.0         # Programmatic PDF creation with text, tables, and images

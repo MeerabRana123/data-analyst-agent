@@ -1,11 +1,10 @@
 """
-Data Analyst Agent — Streamlit Application Entry Point (Phase 2).
+Data Analyst Agent — Streamlit Application Entry Point.
 
 Provides a clean, modular dashboard interface with sidebar navigation,
-CSV/Excel dataset upload, and real Pandas-based dataset inspection.
-
-Note: LLM, RAG, persistent memory, agentic workflows, and PDF report
-generation are intentionally NOT implemented in Phase 2.
+CSV/Excel dataset upload, Pandas/NumPy/Plotly data analysis, Gemini-powered
+AI Assistant with controlled tool calling, persistent SQLite session memory,
+and a separate Knowledge Base page for RAG document management.
 """
 
 from __future__ import annotations
@@ -23,13 +22,14 @@ from src.ui.pages import (
     render_ai_assistant_page,
     render_dashboard_page,
     render_data_analysis_page,
+    render_knowledge_base_page,
     render_reports_page,
 )
 from src.ui.styles import apply_custom_styles
 from src.utils.data_inspector import inspect_dataset
 from src.utils.data_loader import load_dataset
 
-NAV_ITEMS = ["Dashboard", "Data Analysis", "AI Assistant", "Reports"]
+NAV_ITEMS = ["Dashboard", "Data Analysis", "AI Assistant", "Knowledge Base", "Reports"]
 
 
 def _clear_dataset_state() -> None:
@@ -121,7 +121,7 @@ def main() -> None:
             """
             <div class="sidebar-brand">
                 <h2>📊 Data Analyst Agent</h2>
-                <p>Phase 2 &bull; Basic Streamlit Dashboard</p>
+                <p>Agentic AI Data Analysis Dashboard</p>
             </div>
             """,
             unsafe_allow_html=True,
@@ -220,6 +220,8 @@ def main() -> None:
             memory_store=st.session_state.get("memory_store"),
             dataset_profile=profile,
         )
+    elif selected_page == "Knowledge Base":
+        render_knowledge_base_page()
     elif selected_page == "Reports":
         render_reports_page(df, dataset_name)
 

@@ -10,11 +10,14 @@ Each sidebar navigation item maps to one focused, beginner-friendly function:
 
 from __future__ import annotations
 
+import logging
 from html import escape
 from typing import Any
 
 import pandas as pd
 import streamlit as st
+
+logger = logging.getLogger(__name__)
 
 from src.analysis.categorical import (
     analyze_categorical_column,
@@ -52,6 +55,51 @@ from src.llm.client import (
 )
 from src.tools import get_default_tool_registry
 from src.ui.styles import render_hero_banner
+
+
+@st.cache_resource(show_spinner=False)
+def _get_cached_rag_service(persist_directory: str, collection_name: str):
+    """
+    Create and cache one shared `RAGService` per persistent ChromaDB configuration.
+
+    Caches ONLY the stateless service wrapper pointing at the local knowledge
+    base vector store — never user-uploaded datasets, credentials, or session state.
+    """
+    from src.rag import ChromaKnowledgeStore, RAGService
+
+    store = ChromaKnowledgeStore(
+        persist_directory=persist_directory,
+        collection_name=collection_name,
+    )
+    return RAGService(vector_store=store)
+
+
+def resolve_rag_service(rag_service: Any | None = None) -> tuple[Any | None, str | None]:
+    """
+    Return `(rag_service, warning_message)` for shared use across Streamlit pages.
+
+    Logs initialization failures without exposing API keys or sensitive details
+    to the UI.
+    """
+    if rag_service is not None:
+        return rag_service, None
+
+    try:
+        from src.rag import DEFAULT_COLLECTION_NAME, get_vector_store_path
+
+        persist_dir = str(get_vector_store_path().resolve())
+        service = _get_cached_rag_service(persist_dir, DEFAULT_COLLECTION_NAME)
+        return service, None
+    except Exception as exc:
+        from src.llm.client import sanitize_error_message
+
+        safe_detail = sanitize_error_message(str(exc), api_key=get_llm_config().api_key)
+        logger.warning("Failed to initialize shared RAGService: %s", safe_detail)
+        return (
+            None,
+            "Reference knowledge retrieval is temporarily unavailable. "
+            "Dataset analysis and chat tools will continue to work normally.",
+        )
 
 
 def _df_to_csv_bytes(df: pd.DataFrame, include_index: bool = False) -> bytes:
@@ -397,6 +445,7 @@ def render_ai_assistant_page(
     dataset_signature: Any = None,
     memory_store: Any | None = None,
     dataset_profile: dict[str, Any] | None = None,
+    rag_service: Any | None = None,
 ) -> None:
     """Render the Gemini-powered AI Assistant chat interface."""
     st.title("AI Assistant")
@@ -510,7 +559,11 @@ def render_ai_assistant_page(
             with st.spinner("Analyzing with Gemini and approved tools..."):
                 try:
                     client = GeminiClient(config=config)
-                    tool_registry = get_default_tool_registry()
+                    active_rag, rag_warning = resolve_rag_service(rag_service)
+                    if rag_warning:
+                        st.warning(rag_warning)
+
+                    tool_registry = get_default_tool_registry(rag_service=active_rag)
                     reply = send_user_message(
                         state=st.session_state,
                         user_text=prompt,
@@ -553,6 +606,155 @@ def render_ai_assistant_page(
                         "An unexpected error occurred while generating the response. "
                         "Please check your configuration and try again."
                     )
+
+
+def render_knowledge_base_page(rag_service: Any | None = None) -> None:
+    """
+    Render the Knowledge Base management page for curated RAG documents.
+
+    Kept strictly separate from user-uploaded CSV/Excel analytical datasets.
+    Does NOT trigger Gemini embedding API calls simply by rendering the page.
+    """
+    st.title("Knowledge Base")
+    st.caption(
+        "Manage curated `.txt` and `.md` reference documents used for RAG "
+        "(stored locally in `data/knowledge_base/` and indexed in ChromaDB at "
+        "`storage/vector_store/`). Separate from uploaded analytical datasets."
+    )
+
+    from src.rag import DEFAULT_MAX_DOCUMENT_BYTES, RAGError
+
+    rag_service, rag_warning = resolve_rag_service(rag_service)
+    if rag_service is None:
+        st.warning(
+            rag_warning
+            or "Reference knowledge retrieval is temporarily unavailable."
+        )
+        return
+
+    config = get_llm_config()
+    if not config.is_configured:
+        st.warning(
+            "**Gemini API key not configured.** You can view or delete existing "
+            "indexed documents below, but indexing new documents requires "
+            "`GEMINI_API_KEY` in your `.env` file."
+        )
+
+    max_mb = DEFAULT_MAX_DOCUMENT_BYTES / (1024 * 1024)
+    st.markdown("### Upload & Index Reference Document")
+    uploaded_doc = st.file_uploader(
+        f"Choose a `.txt` or `.md` file (max {max_mb:.0f} MB)",
+        type=["txt", "md"],
+        key="kb_doc_uploader",
+        help="Only UTF-8 encoded .txt and .md reference documents are allowed.",
+    )
+
+    if uploaded_doc is not None:
+        if st.button("Upload & Index Document", type="primary", key="kb_upload_index_btn"):
+            if not config.is_configured:
+                st.error("Please configure GEMINI_API_KEY in `.env` before indexing documents.")
+            else:
+                with st.spinner(f"Validating and indexing '{uploaded_doc.name}'..."):
+                    try:
+                        result = rag_service.save_and_index_upload(
+                            filename=uploaded_doc.name,
+                            raw_bytes=uploaded_doc.getvalue(),
+                        )
+                        status = result.get("status")
+                        if status == "skipped":
+                            st.info(
+                                f"`{result['source']}` is unchanged and already indexed — "
+                                "skipped unnecessary re-indexing."
+                            )
+                        elif status == "updated":
+                            st.success(
+                                f"Updated `{result['source']}` ({result['chunks']} chunk(s) indexed)."
+                            )
+                        elif status == "indexed":
+                            st.success(
+                                f"Indexed `{result['source']}` ({result['chunks']} chunk(s) stored)."
+                            )
+                        else:
+                            st.warning(f"Document `{result.get('source', uploaded_doc.name)}` was ignored.")
+                    except (ValueError, RAGError, LLMConfigurationError) as exc:
+                        st.error(str(exc))
+                    except Exception:
+                        st.error(
+                            "An unexpected error occurred while indexing the document. "
+                            "Any previously indexed version was preserved."
+                        )
+
+    st.divider()
+    col_hdr, col_btn = st.columns([3, 1.3])
+    with col_hdr:
+        st.markdown("### Indexed Documents")
+    with col_btn:
+        if st.button("Re-index Knowledge Folder", width="stretch", key="kb_reindex_dir_btn"):
+            if not config.is_configured:
+                st.error("Please configure GEMINI_API_KEY in `.env` before indexing documents.")
+            else:
+                with st.spinner("Scanning and indexing knowledge base folder..."):
+                    try:
+                        summary = rag_service.ingest_directory()
+                        st.success(
+                            f"Found {summary['documents_found']} doc(s) — "
+                            f"Indexed: {summary['indexed']}, Updated: {summary['updated']}, "
+                            f"Skipped (unchanged): {summary['skipped']} "
+                            f"({summary['chunks_written']} chunk(s) written)."
+                        )
+                    except (ValueError, RAGError, LLMConfigurationError) as exc:
+                        st.error(str(exc))
+                    except Exception:
+                        st.error("An unexpected error occurred while scanning the knowledge base.")
+
+    try:
+        indexed_docs = rag_service.list_documents()
+    except RAGError as exc:
+        st.error(str(exc))
+        return
+
+    if not indexed_docs:
+        st.info(
+            "No reference documents are indexed yet. Upload a `.txt` or `.md` file "
+            "above to enable RAG knowledge retrieval."
+        )
+        return
+
+    docs_df = pd.DataFrame(
+        [
+            {
+                "Source": d["source"],
+                "File Type": d["file_type"],
+                "Chunks": d["chunk_count"],
+                "Status": "Indexed",
+            }
+            for d in indexed_docs
+        ]
+    )
+    st.dataframe(docs_df, width="stretch", hide_index=True)
+
+    st.markdown("### Delete Indexed Document")
+    sources = [d["source"] for d in indexed_docs]
+    del_col1, del_col2 = st.columns([2.5, 1])
+    with del_col1:
+        selected_source = st.selectbox(
+            "Select a document to delete",
+            options=sources,
+            key="kb_delete_select",
+        )
+    with del_col2:
+        delete_disk_file = st.checkbox(
+            "Also remove file from disk",
+            value=True,
+            key="kb_delete_disk",
+        )
+    if st.button("Delete Selected Document", key="kb_delete_btn"):
+        try:
+            rag_service.delete_document(selected_source, delete_file=delete_disk_file)
+            st.success(f"Deleted `{selected_source}` from the vector store.")
+            st.rerun()
+        except (ValueError, RAGError) as exc:
+            st.error(f"Could not delete document: {exc}")
 
 
 def render_reports_page(

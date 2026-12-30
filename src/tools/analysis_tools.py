@@ -138,8 +138,72 @@ def _tool_detect_outliers(df: pd.DataFrame, column: Any) -> dict[str, Any]:
     }
 
 
-def get_default_tool_registry() -> ToolRegistry:
-    """Create and return the registry containing all approved Phase 5 tools."""
+def register_knowledge_tool(registry: ToolRegistry, rag_service: Any) -> ToolRegistry:
+    """
+    Register the controlled `retrieve_knowledge` tool backed by `RAGService`.
+
+    Retrieval errors are returned as structured tool errors inside
+    `ToolRegistry.execute()` so unrelated analysis workflows never crash.
+    """
+
+    def _tool_retrieve_knowledge(
+        df: pd.DataFrame,  # noqa: ARG001 - kept for uniform ToolRegistry signature
+        query: Any,
+        top_k: Any = 3,
+    ) -> dict[str, Any]:
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("Argument 'query' must be a non-empty string.")
+        if isinstance(top_k, bool) or not isinstance(top_k, int) or top_k < 1 or top_k > 10:
+            raise ValueError("Argument 'top_k' must be an integer between 1 and 10.")
+
+        results = rag_service.retrieve(query=query.strip(), top_k=top_k)
+        return {
+            "note": (
+                "These snippets are reference material from the curated knowledge base, "
+                "NOT actual statistics from the uploaded dataset."
+            ),
+            "result_count": len(results),
+            "results": [hit.to_dict() for hit in results],
+        }
+
+    registry.register(
+        ToolSpec(
+            name="retrieve_knowledge",
+            description=(
+                "Search the curated analytics knowledge base (RAG) for reference "
+                "documentation, statistical definitions, or methodology guidelines. "
+                "Returns snippets with source filenames — cite them in your answer "
+                "and clearly label them as reference material (NOT uploaded dataset statistics)."
+            ),
+            parameters={
+                "type": "OBJECT",
+                "properties": {
+                    "query": {
+                        "type": "STRING",
+                        "description": "Natural-language search query for reference knowledge.",
+                    },
+                    "top_k": {
+                        "type": "INTEGER",
+                        "description": "Number of reference snippets to return (1 to 10). Defaults to 3.",
+                    },
+                },
+                "required": ["query"],
+            },
+            func=_tool_retrieve_knowledge,
+            allowed_args=frozenset({"query", "top_k"}),
+            required_args=frozenset({"query"}),
+        )
+    )
+    return registry
+
+
+def get_default_tool_registry(rag_service: Any | None = None) -> ToolRegistry:
+    """
+    Create and return the registry containing all approved tools.
+
+    Pass a `RAGService` instance to additionally register the controlled
+    `retrieve_knowledge` tool without affecting existing callers/tests.
+    """
     registry = ToolRegistry()
 
     registry.register(
@@ -266,5 +330,8 @@ def get_default_tool_registry() -> ToolRegistry:
             required_args=frozenset({"column"}),
         )
     )
+
+    if rag_service is not None:
+        register_knowledge_tool(registry, rag_service)
 
     return registry
