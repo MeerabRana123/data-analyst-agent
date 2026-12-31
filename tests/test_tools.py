@@ -49,9 +49,10 @@ def test_default_registry_contains_all_expected_tools():
         "get_missing_values_analysis",
         "get_duplicate_analysis",
         "detect_outliers",
+        "find_rows_by_value",
     }
     assert expected == names
-    assert len(registry.get_gemini_declarations()) == len(expected)
+    assert len(registry.get_gemini_declarations()) == 8
 
 
 def test_all_registered_tools_execute_and_do_not_modify_df():
@@ -303,3 +304,184 @@ def test_six_equally_frequent_categories_not_grouped_into_other():
     for product in products:
         assert product in context
     assert "Other (1 categories)" not in context
+
+
+def test_find_rows_by_value_max_and_min():
+    df = pd.DataFrame(
+        {
+            "product": ["Laptop", "Mouse", "Monitor", "Keyboard"],
+            "revenue": [1200.0, 45.0, 650.0, 110.0],
+            "region": ["North", "South", "East", "West"],
+        }
+    )
+    original = df.copy(deep=True)
+    registry = get_default_tool_registry()
+
+    max_res = registry.execute(
+        "find_rows_by_value",
+        {"column": "revenue", "operation": "max"},
+        df,
+    )
+    assert max_res["status"] == "ok"
+    assert max_res["result"]["column"] == "revenue"
+    assert max_res["result"]["operation"] == "max"
+    assert max_res["result"]["value"] == 1200.0
+    assert max_res["result"]["match_count"] == 1
+    assert max_res["result"]["rows"] == [
+        {"product": "Laptop", "revenue": 1200.0, "region": "North"}
+    ]
+
+    min_res = registry.execute(
+        "find_rows_by_value",
+        {"column": "revenue", "operation": "min"},
+        df,
+    )
+    assert min_res["status"] == "ok"
+    assert min_res["result"]["column"] == "revenue"
+    assert min_res["result"]["operation"] == "min"
+    assert min_res["result"]["value"] == 45.0
+    assert min_res["result"]["match_count"] == 1
+    assert min_res["result"]["rows"] == [
+        {"product": "Mouse", "revenue": 45.0, "region": "South"}
+    ]
+
+    pd.testing.assert_frame_equal(df, original)
+
+
+def test_find_rows_by_value_handles_ties_and_missing_values():
+    df = pd.DataFrame(
+        {
+            "product": ["A", "B", "C", "D", "E"],
+            "revenue": [500.0, None, 100.0, 500.0, 100.0],
+        }
+    )
+    original = df.copy(deep=True)
+    registry = get_default_tool_registry()
+
+    max_res = registry.execute(
+        "find_rows_by_value",
+        {"column": "revenue", "operation": "max"},
+        df,
+    )
+    assert max_res["status"] == "ok"
+    assert max_res["result"]["value"] == 500.0
+    assert max_res["result"]["match_count"] == 2
+    assert [r["product"] for r in max_res["result"]["rows"]] == ["A", "D"]
+
+    min_res = registry.execute(
+        "find_rows_by_value",
+        {"column": "revenue", "operation": "min"},
+        df,
+    )
+    assert min_res["status"] == "ok"
+    assert min_res["result"]["value"] == 100.0
+    assert min_res["result"]["match_count"] == 2
+    assert [r["product"] for r in min_res["result"]["rows"]] == ["C", "E"]
+
+    pd.testing.assert_frame_equal(df, original)
+
+
+def test_find_rows_by_value_all_missing_column():
+    df = pd.DataFrame(
+        {
+            "product": ["A", "B"],
+            "revenue": pd.Series([float("nan"), float("nan")], dtype="float64"),
+        }
+    )
+    registry = get_default_tool_registry()
+
+    for op in ("max", "min"):
+        res = registry.execute(
+            "find_rows_by_value",
+            {"column": "revenue", "operation": op},
+            df,
+        )
+        assert res["status"] == "ok"
+        assert res["result"]["value"] is None
+        assert res["result"]["match_count"] == 0
+        assert res["result"]["rows"] == []
+        assert "missing values" in res["result"]["message"].lower()
+
+
+def test_find_rows_by_value_validation_errors():
+    df = _sample_df()
+    registry = get_default_tool_registry()
+
+    # Missing required arguments
+    assert registry.execute("find_rows_by_value", {}, df)["status"] == "error"
+    assert registry.execute("find_rows_by_value", {"column": "revenue"}, df)["status"] == "error"
+    assert registry.execute("find_rows_by_value", {"operation": "max"}, df)["status"] == "error"
+
+    # Invalid column
+    bad_col = registry.execute(
+        "find_rows_by_value",
+        {"column": "missing_col", "operation": "max"},
+        df,
+    )
+    assert bad_col["status"] == "error"
+    assert "does not exist" in bad_col["error"].lower()
+
+    # Non-numerical column
+    non_num = registry.execute(
+        "find_rows_by_value",
+        {"column": "region", "operation": "max"},
+        df,
+    )
+    assert non_num["status"] == "error"
+    assert "not numerical" in non_num["error"].lower()
+
+    # Invalid operations
+    for bad_op in ("avg", "mean", "sum", "", "   ", 123, None):
+        bad_op_res = registry.execute(
+            "find_rows_by_value",
+            {"column": "revenue", "operation": bad_op},
+            df,
+        )
+        assert bad_op_res["status"] == "error"
+        assert "operation" in bad_op_res["error"].lower()
+
+
+def test_gemini_tool_calling_find_rows_by_value():
+    df = pd.DataFrame(
+        {
+            "product": ["Laptop", "Mouse", "Monitor"],
+            "revenue": [1200.0, 45.0, 650.0],
+        }
+    )
+    registry = get_default_tool_registry()
+    mock_sdk = MagicMock()
+    mock_sdk.models.generate_content.side_effect = [
+        _response_with_calls(
+            [("find_rows_by_value", {"column": "revenue", "operation": "max"})]
+        ),
+        _response_with_text("Laptop generated the highest revenue at 1200.0."),
+    ]
+    client = GeminiClient(
+        config=LLMConfig(api_key="fake-key", model="gemini-3.5-flash-lite"),
+        sdk_client=mock_sdk,
+    )
+
+    result = client.generate_with_tools(
+        system_prompt="sys",
+        messages=[
+            {
+                "role": "user",
+                "content": "Which product generated the highest revenue? Show the product name and its revenue.",
+            }
+        ],
+        tool_registry=registry,
+        df=df,
+    )
+
+    assert "Laptop" in result.text
+    assert "1200.0" in result.text
+    assert len(result.tool_calls) == 1
+    assert result.tool_calls[0]["name"] == "find_rows_by_value"
+    assert result.tool_calls[0]["args"] == {"column": "revenue", "operation": "max"}
+    assert result.tool_calls[0]["status"] == "ok"
+
+    # Confirm the actual row data was sent back to Gemini in the function response turn
+    second_call_contents = mock_sdk.models.generate_content.call_args_list[1].kwargs["contents"]
+    fn_response_turn = second_call_contents[-1]
+    assert "Laptop" in str(fn_response_turn)
+    assert "1200.0" in str(fn_response_turn)

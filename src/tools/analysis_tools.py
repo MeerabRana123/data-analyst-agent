@@ -138,6 +138,42 @@ def _tool_detect_outliers(df: pd.DataFrame, column: Any) -> dict[str, Any]:
     }
 
 
+def _tool_find_rows_by_value(
+    df: pd.DataFrame,
+    column: Any,
+    operation: Any,
+) -> dict[str, Any]:
+    col = _validate_column(df, column, require_numeric=True)
+    if not isinstance(operation, str) or not operation.strip():
+        raise ValueError("Argument 'operation' must be either 'max' or 'min'.")
+    op = operation.strip().lower()
+    if op not in {"max", "min"}:
+        raise ValueError("Argument 'operation' must be either 'max' or 'min'.")
+
+    non_null = df[col].dropna()
+    if non_null.empty:
+        return {
+            "column": col,
+            "operation": op,
+            "value": None,
+            "match_count": 0,
+            "rows": [],
+            "message": f"Column '{col}' contains only missing values; no {op} row could be found.",
+        }
+
+    target_value = non_null.max() if op == "max" else non_null.min()
+    mask = (df[col] == target_value).fillna(False)
+    matching_df = df.loc[mask]
+
+    return {
+        "column": col,
+        "operation": op,
+        "value": to_json_safe(target_value),
+        "match_count": int(len(matching_df)),
+        "rows": to_json_safe(matching_df),
+    }
+
+
 def register_knowledge_tool(registry: ToolRegistry, rag_service: Any) -> ToolRegistry:
     """
     Register the controlled `retrieve_knowledge` tool backed by `RAGService`.
@@ -328,6 +364,36 @@ def get_default_tool_registry(rag_service: Any | None = None) -> ToolRegistry:
             func=_tool_detect_outliers,
             allowed_args=frozenset({"column"}),
             required_args=frozenset({"column"}),
+        )
+    )
+
+    registry.register(
+        ToolSpec(
+            name="find_rows_by_value",
+            description=(
+                "Find the complete original dataset row(s) containing the maximum "
+                "or minimum value of a numerical column. Use this when asked which "
+                "product, category, person, or record has the highest or lowest "
+                "numerical value. Returns all tied matching rows and ignores missing values."
+            ),
+            parameters={
+                "type": "OBJECT",
+                "properties": {
+                    "column": {
+                        "type": "STRING",
+                        "description": "Exact name of the numerical column to evaluate.",
+                    },
+                    "operation": {
+                        "type": "STRING",
+                        "description": "Operation to perform: 'max' for highest value or 'min' for lowest value.",
+                        "enum": ["max", "min"],
+                    },
+                },
+                "required": ["column", "operation"],
+            },
+            func=_tool_find_rows_by_value,
+            allowed_args=frozenset({"column", "operation"}),
+            required_args=frozenset({"column", "operation"}),
         )
     )
 
